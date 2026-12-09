@@ -1,0 +1,281 @@
+﻿{
+  "source": "Project Gutenberg plain text",
+  "results": [
+    {
+      "book": "alice",
+      "tokens": 26525,
+      "paragraphs": 719,
+      "distinctForms": 2959,
+      "seedProfiles": 53,
+      "createdProfiles": 2907,
+      "seededTokens": 10163,
+      "seededTokenRate": 0.3831,
+      "unknownTokens": 16362,
+      "unknownTokenRate": 0.6169,
+      "distinctUnknownForms": 2907,
+      "profiles": 2960,
+      "operatorSelections": 26504,
+      "operatorKinds": {
+        "clause.provisional": 16362,
+        "links": 2489,
+        "opens.frame": 2741,
+        "references": 2397,
+        "joins": 1105,
+        "couples": 1187,
+        "flips": 223
+      },
+      "provisionalSelections": 16362,
+      "deferredDecisions": 0,
+      "resolvedDeferrals": 0,
+      "vetoEvents": 21,
+      "eventKinds": {
+        "clause.provisional": 16362,
+        "satisfies.demand": 31876,
+        "links": 2489,
+        "opens.frame": 2741,
+        "scope.unwind": 639,
+        "references": 2397,
+        "closes.frame": 331,
+        "joins": 1105,
+        "couples": 1187,
+        "provisional.role": 608,
+        "flips": 223,
+        "veto.hit": 21
+      },
+      "examples": [
+        {
+          "kind": "clause.provisional",
+          "context": "[Illustration]",
+          "clause": "u.0054:c1",
+          "trace": "u.0054:c1: score=0.10 []"
+        },
+        {
+          "kind": "clause.provisional",
+          "context": "Alice’s Adventures in Wonderland",
+          "clause": "u.0055:c1",
+          "trace": "u.0055:c1: score=1.10 [slot:right]"
+        },
+        {
+          "kind": "links",
+          "context": "Alice’s Adventures in Wonderland",
+          "clause": "u.0036:c1",
+          "trace": "u.0036:c1: score=0.56 []"
+        },
+        {
+          "kind": "links",
+          "context": "by Lewis Carroll THE MILLENNIUM FULCRUM",
+          "clause": "u.0044:c1",
+          "trace": "u.0044:c1: score=0.56 []"
+        },
+        {
+          "kind": "opens.frame",
+          "context": "by Lewis Carroll THE MILLENNIUM FULCRUM EDITION 3.0",
+          "clause": "u.0001:c1",
+          "trace": "u.0001:c1: score=0.56 []"
+        },
+        {
+          "kind": "references",
+          "context": "CHAPTER I. Down the Rabbit-Hole CHAPTER II.",
+          "clause": "u.0013:c1",
+          "trace": "u.0013:c1: score=0.56 []"
+        },
+        {
+          "kind": "opens.frame",
+          "context": "CHAPTER I. Down the Rabbit-Hole CHAPTER II. The Pool",
+          "clause": "u.0001:c1",
+          "trace": "u.0001:c1: score=0.60 []"
+        },
+        {
+          "kind": "joins",
+          "context": "Tears CHAPTER III. A Caucus-Race and a Long Tale CHAPTER IV.",
+          "clause": "u.0047:c1",
+          "trace": "u.0047:c1: score=0.56 []"
+        },
+        {
+          "kind": "joins",
+          "context": "a Caterpillar CHAPTER VI. Pig and Pepper CHAPTER VII. A Mad",
+          "clause": "u.0047:c1",
+          "trace": "u.0047:c1: score=0.60 []"
+        },
+        {
+          "kind": "references",
+          "context": "The Lobster Quadrille CHAPTER XI. Who Stole the Tarts? CHAPTER XII.",
+          "clause": "u.0019:c1",
+          "trace": "u.0019:c1: score=0.56 []"
+        },
+        {
+          "kind": "couples",
+          "context": "Alice was beginning to get very tired",
+          "clause": "u.0025:c1",
+          "trace": "u.0025:c1: score=1.56 [slot:right]"
+        },
+        {
+          "kind": "couples",
+          "context": "and of having nothing to do: once or twice she had",
+          "clause": "u.0033:c1",
+          "trace": "u.0033:c1: score=1.56 [slot:right]"
+        },
+        {
+          "kind": "flips",
+          "context": "was reading, but it had no pictures or conversations in it,",
+          "clause": "u.0053:c1",
+          "trace": "u.0053:c1: score=0.56 []"
+        },
+        {
+          "kind": "flips",
+          "context": "so suddenly that Alice had not a moment to think about",
+          "clause": "u.0052:c1",
+          "trace": "u.0052:c1: score=0.56 []"
+        },
+        {
+          "kind": "veto.hit",
+          "context": "it’s too bad, that it is!”",
+          "trace": "u.0022:c1: required.neighbor.missing:right.boundary:slot.right"
+        },
+        {
+          "kind": "veto.hit",
+          "context": "“Is that all?” said Alice, swallowing",
+          "trace": "u.0022:c1: required.neighbor.missing:left.boundary:slot.left"
+        }
+      ]
+    },
+    {
+      "book": "frankenstein",
+      "tokens": 75042,
+      "paragraphs": 701,
+      "distinctForms": 7239,
+      "seedProfiles": 53,
+      "createdProfiles": 7187,
+      "seededTokens": 31970,
+      "seededTokenRate": 0.426,
+      "unknownTokens": 43072,
+      "unknownTokenRate": 0.574,
+      "distinctUnknownForms": 7187,
+      "profiles": 7240,
+      "operatorSelections": 75020,
+      "operatorKinds": {
+        "clause.provisional": 43072,
+        "joins": 4017,
+        "opens.frame": 7440,
+        "links": 8761,
+        "flips": 680,
+        "couples": 3923,
+        "references": 7127
+      },
+      "provisionalSelections": 43072,
+      "deferredDecisions": 0,
+      "resolvedDeferrals": 0,
+      "vetoEvents": 22,
+      "eventKinds": {
+        "clause.provisional": 43072,
+        "joins": 4017,
+        "opens.frame": 7440,
+        "satisfies.demand": 87783,
+        "scope.unwind": 605,
+        "links": 8761,
+        "flips": 680,
+        "couples": 3923,
+        "provisional.role": 1820,
+        "closes.frame": 2217,
+        "references": 7127,
+        "veto.hit": 22
+      },
+      "examples": [
+        {
+          "kind": "clause.provisional",
+          "context": "Frankenstein;",
+          "clause": "u.0054:c1",
+          "trace": "u.0054:c1: score=0.10 []"
+        },
+        {
+          "kind": "joins",
+          "context": "or, the Modern Prometheus",
+          "clause": "u.0049:c1",
+          "trace": "u.0049:c1: score=0.56 []"
+        },
+        {
+          "kind": "opens.frame",
+          "context": "or, the Modern Prometheus",
+          "clause": "u.0001:c1",
+          "trace": "u.0001:c1: score=0.56 []"
+        },
+        {
+          "kind": "clause.provisional",
+          "context": "or, the Modern Prometheus",
+          "clause": "u.0055:c1",
+          "trace": "u.0055:c1: score=2.10 [slot:left, slot:right]"
+        },
+        {
+          "kind": "links",
+          "context": "by Mary Wollstonecraft (Godwin) Shelley",
+          "clause": "u.0044:c1",
+          "trace": "u.0044:c1: score=0.56 []"
+        },
+        {
+          "kind": "links",
+          "context": "You will rejoice to hear that no disaster has",
+          "clause": "u.0039:c1",
+          "trace": "u.0039:c1: score=0.56 []"
+        },
+        {
+          "kind": "opens.frame",
+          "context": "You will rejoice to hear that no disaster has accompanied the",
+          "clause": "u.0005:c1",
+          "trace": "u.0005:c1: score=0.56 []"
+        },
+        {
+          "kind": "flips",
+          "context": "will rejoice to hear that no disaster has accompanied the commencement",
+          "clause": "u.0053:c1",
+          "trace": "u.0053:c1: score=0.56 []"
+        },
+        {
+          "kind": "couples",
+          "context": "to hear that no disaster has accompanied the commencement of an",
+          "clause": "u.0030:c1",
+          "trace": "u.0030:c1: score=1.56 [slot:right]"
+        },
+        {
+          "kind": "references",
+          "context": "the commencement of an enterprise which you have regarded with such",
+          "clause": "u.0020:c1",
+          "trace": "u.0020:c1: score=0.56 []"
+        },
+        {
+          "kind": "couples",
+          "context": "of an enterprise which you have regarded with such evil forebodings.",
+          "clause": "u.0031:c1",
+          "trace": "u.0031:c1: score=1.56 [slot:right]"
+        },
+        {
+          "kind": "references",
+          "context": "regarded with such evil forebodings. I arrived here yesterday, and my",
+          "clause": "u.0013:c1",
+          "trace": "u.0013:c1: score=0.56 []"
+        },
+        {
+          "kind": "joins",
+          "context": "forebodings. I arrived here yesterday, and my first task is to",
+          "clause": "u.0047:c1",
+          "trace": "u.0047:c1: score=0.56 []"
+        },
+        {
+          "kind": "flips",
+          "context": "those undiscovered solitudes. What may not be expected in a country",
+          "clause": "u.0052:c1",
+          "trace": "u.0052:c1: score=0.56 []"
+        },
+        {
+          "kind": "veto.hit",
+          "context": "“Do not ask me,” cried I,",
+          "trace": "u.0033:c1: required.neighbor.missing:left.boundary:slot.left"
+        },
+        {
+          "kind": "veto.hit",
+          "context": "“Is that all, my dear Henry?",
+          "trace": "u.0022:c1: required.neighbor.missing:left.boundary:slot.left"
+        }
+      ]
+    }
+  ]
+}
