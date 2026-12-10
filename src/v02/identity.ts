@@ -20,7 +20,7 @@ export class Registry {
   readonly aliases = new Map<string, string[]>();
   readonly stats = new Map<string, { observations: number; counts: Record<string,number>; contexts: Set<string>; sources: Set<string>; extra: number; overflow: number }>();
   total = 0;
-  private readonly roles = new Map<string, Set<string>>();
+  private readonly roles = new Map<string, string[][]>();
   private next = 1;
   private occ = 1;
 
@@ -29,29 +29,32 @@ export class Registry {
     if(this.profiles.has(item.unit)) throw new Error(`Profile ID already registered: ${item.unit}`);
     this.profiles.set(item.unit,structuredClone(item));
     this.aliases.set(key,[...ids,item.unit]);
-    this.roles.set(item.unit,new Set(item.envelope.offers));
+    this.roles.set(item.unit,roles(item));
     this.stats.set(item.unit,{observations:0,counts:{},contexts:new Set(),sources:new Set(),extra:0,overflow:0});
     return item.unit;
   }
 
   observe(input:Input):Occurrence {
-    const key=norm(input.alias), indexed=this.aliases.get(key)??[], seen=new Set(input.roles??[]), vetoed=new Set(input.vetoed??[]);
+    const key=norm(input.alias), indexed=this.aliases.get(key)??[], seen=[...new Set(input.roles??[])].sort(), mark=sign(seen), vetoed=new Set(input.vetoed??[]);
     let id=indexed.find(unit=>{
       const prior=this.roles.get(unit)!;
-      const clash=seen.size>0&&prior.size>0&&![...seen].some(role=>prior.has(role));
-      const denied=input.contradicts?.includes(unit)??(input.contradiction&&unit===indexed[0]);
-      return !denied&&vetoed.size===0&&!clash;
+      const denied=(input.contradicts?.includes(unit)||false)||(input.contradiction&&unit===indexed[0])||vetoed.has(unit);
+      const clash=seen.length>0&&prior.length>0&&!prior.some(roles=>sign(roles)===mark);
+      if(denied||clash)this.profiles.get(unit)!.state="tentative";
+      return !denied&&!clash;
     });
     if(!id){
       do{id=`sp.${String(this.next++).padStart(4,"0")}`;}while(this.profiles.has(id));
-      const item=profile(id,input.alias);this.profiles.set(id,item);this.aliases.set(key,[...indexed,id]);this.roles.set(id,new Set());
+      const item=profile(id,input.alias);this.profiles.set(id,item);this.aliases.set(key,[...indexed,id]);this.roles.set(id,[]);
       this.stats.set(id,{observations:0,counts:{},contexts:new Set(),sources:new Set(),extra:0,overflow:0});
     }
     const item=this.profiles.get(id)!;
+    if(item.state==="seed"||input.contradiction||input.contradicts?.includes(id)||vetoed.has(id))item.state="tentative";
     if(!item.aliases.includes(input.alias))item.aliases.push(input.alias);
     const known=this.roles.get(id)!;
-    for(const role of seen){known.add(role);if(!item.envelope.offers.includes(role))item.envelope.offers.push(role);}
-    const record:Occurrence={occurrence:`occ.${String(this.occ++).padStart(6,"0")}`,source:input.source,span:input.span,token:input.token,alias:input.alias,window:{left:[...(input.left??[])],right:[...(input.right??[])],scopes:[...(input.scopes??[])]},profile:id,roles:[...seen].sort(),status:input.contradiction||input.contradicts?.includes(id)||vetoed.size?"contradicted":"candidate"};
+    if(seen.length>0&&!known.some(roles=>sign(roles)===mark))known.push(seen);
+    for(const role of seen)if(!item.envelope.offers.includes(role))item.envelope.offers.push(role);
+    const record:Occurrence={occurrence:`occ.${String(this.occ++).padStart(6,"0")}`,source:input.source,span:input.span,token:input.token,alias:input.alias,window:{left:[...(input.left??[])],right:[...(input.right??[])],scopes:[...(input.scopes??[])]},profile:id,roles:seen,status:input.contradiction||input.contradicts?.includes(id)||vetoed.has(id)?"contradicted":"candidate"};
     this.total++;const stat=this.stats.get(id)!;stat.observations++;
     for(const role of seen)stat.counts[role]=(stat.counts[role]??0)+1;
     const ctx=hash(JSON.stringify(record.window));if(!stat.contexts.has(ctx)){if(stat.contexts.size<64)stat.contexts.add(ctx);else stat.extra++;}
@@ -80,14 +83,22 @@ export class Run {
     const item:Checkpoint={checkpoint:`ck.${String(this.checkpoints.length+1).padStart(6,"0")}`,source,span,token,scopes:[...state.scopes],provisional:structuredClone(state.provisional),dependents:[...(state.dependents??[])],total:this.total,length:this.trace.length};
     this.checkpoints.push(item);this.trace.push({kind:"checkpoint",payload:structuredClone(item)});return structuredClone(item);
   }
-  revise(token:number,reason:string,replacement:string[]=[],source?:string,span?:string):Revision{
-    const relevant=this.checkpoints.filter(item=>(!source||item.source===source)&&(!span||item.span===span));
+  revise(token:number,reason:string,replacement:string[]=[],source:string,span:string):Revision{
+    if(!source.trim()||!span.trim())throw new Error("Revision requires a source and span.");
+    const relevant=this.checkpoints.filter(item=>item.source===source&&item.span===span);
     const point=[...relevant].reverse().find(item=>item.token<=token),deps=relevant.filter(item=>item.dependents.includes(token)).map(item=>item.token);
-    const replay=Math.min(point?.token??0,...deps),key=`${source??""}\u0000${span??""}`;
-    const last=source&&span?Math.max(token,this.latest.get(key)??token):Math.max(token,...relevant.map(item=>item.token));
+    const replay=Math.min(point?.token??0,...deps),key=`${source}\u0000${span}`;
+    const last=Math.max(token,this.latest.get(key)??token);
     const item:Revision={revision:`rev.${String(this.revision++).padStart(4,"0")}`,invalidated:[replay,last],replayed:replay,reason,replacement:[...replacement]};
     this.trace.push({kind:"revision",payload:structuredClone(item)});return item;
   }
 }
+function roles(item:Profile) {
+  const sets=item.repertoire.map(clause=>[...new Set(clause.slots.flatMap(slot=>slot.roles))].sort()).filter(roles=>roles.length>0);
+  if(item.envelope.offers.length)sets.push([...new Set(item.envelope.offers)].sort());
+  const unique=new Map(sets.map(roles=>[sign(roles),roles]));
+  return [...unique.values()];
+}
+function sign(roles:string[]) { return JSON.stringify([...roles].sort()); }
 function hash(value:string){let h=2166136261;for(let i=0;i<value.length;i++){h^=value.charCodeAt(i);h=Math.imul(h,16777619);}return(h>>>0).toString(16).padStart(8,"0");}
 function norm(alias:string){return alias.toLowerCase().replace(/^[“”‘’"([{]+/,"").replace(/[.,!?;:…“”‘’"')}\]]+$/,"");}

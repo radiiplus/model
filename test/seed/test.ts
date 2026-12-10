@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { build } from "../../scripts/seed/build.js";
-import { Engine, choose } from "../../src/index.js";
+import { Engine, choose, make } from "../../src/index.js";
+import { shape } from "../../src/schema.js";
 
 test("builder filters content, quarantines bridge forms, and keeps recurring closed-class tags despite incidental content tags",async()=>{
   const input=await readFile(new URL("../../fixtures/candidates/sample.tsv",import.meta.url),"utf8");
@@ -29,14 +30,34 @@ test("engine loads structured full-seed entries",async()=>{
   assert.ok(e.profiles.get(e.aliases.get("that")!)?.repertoire.some(c=>c.verb==="POINT"));
 });
 
+test("repeated surface profile uses the right occurrence index when checking slot roles",async()=>{
+  const link=make({id:"edge",verb:"LINK",mode:"edge",effect:"touch",slots:[{name:"right",roles:["clause.end"],required:true}]});
+  const seed={schema:1,source:{name:"test",format:"test"},entries:{x:{tier:"0A" as const,aliases:["x"],clauses:[]},y:{tier:"0A" as const,aliases:["y"],clauses:[link]}}};
+  const events=await new Engine(seed).ingest(["x","y","x"],"repeat","repeat-span");
+  assert.ok(events.some(e=>e.kind==="satisfies.demand"&&e.index===1&&e.unit===events.find(x=>x.index===2)?.unit));
+});
+
+test("provisional demands use a valid expected.by key",async()=>{
+  const link=make({id:"need-process",verb:"LINK",mode:"edge",effect:"touch",slots:[{name:"right",roles:["process"],required:true}]});
+  const seed={schema:1,source:{name:"test",format:"test"},entries:{y:{tier:"0A" as const,aliases:["y"],clauses:[link]}}};
+  const engine=new Engine(seed); await engine.ingest(["y","x"],"demand","demand-span");
+  const x=engine.profiles.get(engine.aliases.get("x")!)!;
+  assert.ok(Object.keys(x.envelope.demands).some(key=>key.startsWith("expected.by:")));
+  assert.ok(Object.keys(x.envelope.demands).every(key=>!key.includes('"')));
+});
+
 test("generated EWT Layer 0 dataset loads all profiles and retains key multi-clause forms",async()=>{
-  const bundle=JSON.parse(await readFile(new URL("../../fixtures/data.json",import.meta.url),"utf8"));
+  const bundle=shape(JSON.parse(await readFile(new URL("../../fixtures/data.json",import.meta.url),"utf8")));
   const seed=bundle.base.full;
   const engine=new Engine(seed);
   assert.equal(Object.keys(seed.entries).length,206);
   assert.equal(engine.profiles.size,205); // vs and vs. normalize to one observed unit.
   for(const [form,count] of [["that",3],["to",2],["for",3],["as",2],["like",2],["there",2],["have",2]] as const) {
     assert.equal(engine.profiles.get(engine.aliases.get(form)!)?.repertoire.length,count,form);
+  }
+  for(const entry of Object.values(seed.entries) as Array<{clauses:import("../../src/types.js").Clause[]}>)for(const clause of entry.clauses){
+    assert.ok(clause.attachments.every(a=>!a.accepts.includes("any")),clause.id);
+    assert.ok(clause.slots.every(s=>!s.required||!s.roles.includes("any")),clause.id);
   }
 });
 
@@ -45,18 +66,18 @@ test("tricky closed-class forms retain guarded alternatives and context selects 
   const {seed}=build(input,"tsv","sample");
   for(const [form,count] of [["that",3],["to",2],["for",3],["as",2],["like",2],["there",2],["have",2]] as const) assert.equal(seed.entries[form].clauses.length,count,form);
   assert.equal(seed.entries.like.clauses.find(c=>c.mode==="copula")?.status,"provisional");
-  const trace=(text:string,index:number)=>new Engine(seed).ingest(text,"s",text).filter(e=>e.index===index);
-  assert.ok(trace("that door",0).some(e=>e.kind==="opens.frame"&&e.clause?.includes(":FRAME:")||e.kind==="provisional.split"&&e.candidates?.some(id=>id.includes(":FRAME:"))));
-  assert.ok(trace("that little box",0).some(e=>e.kind==="provisional.split"&&e.candidates?.some(id=>id.includes(":FRAME:"))));
-  assert.ok(trace("the key that was closed",2).some(e=>e.kind==="links"&&e.clause?.includes(":LINK:")));
-  assert.ok(trace("to run",0).some(e=>e.kind==="opens.frame"&&e.clause?.includes(":FRAME:")));
-  const directional=new Engine(seed); const directionEvents=directional.ingest("walked to the garden","s","to-target");
-  assert.ok(directionEvents.some(e=>e.index===1&&e.kind==="links"&&e.clause?.includes(":LINK:")));
+  const trace=async(text:string,index:number)=>(await new Engine(seed).ingest(text,"s",text)).filter(e=>e.index===index);
+  assert.ok((await trace("that door",0)).some(e=>e.kind==="opens.frame"&&e.clause?.includes(":FRAME:")||e.kind==="provisional.split"&&e.candidates?.some(id=>id.includes(":FRAME:"))));
+  assert.ok((await trace("that little box",0)).some(e=>e.kind==="provisional.split"&&e.candidates?.some(id=>id.includes(":FRAME:"))));
+  assert.ok((await trace("the key that was closed",2)).some(e=>e.kind==="links"&&e.clause?.includes(":LINK:")));
+  assert.ok((await trace("to run",0)).some(e=>e.kind==="opens.frame"&&e.clause?.includes(":FRAME:")));
+  const directional=new Engine(seed); const events=await directional.ingest("walked to the garden","s","to-target");
+  assert.ok(events.some(e=>e.index===1&&e.kind==="links"&&e.clause?.includes(":LINK:")));
   assert.ok(directional.last[1].candidates.some(c=>c.veto?.includes("determiner")));
-  assert.ok(trace("there was a hole",0).some(e=>e.kind==="opens.frame"&&e.clause?.includes(":FRAME:")));
-  assert.ok(trace("in there",1).some(e=>e.kind==="references"&&e.clause?.includes(":POINT:")));
-  assert.ok(trace("she has a plan",1).some(e=>e.kind==="couples"&&e.clause?.includes(":assign:")));
-  assert.ok(trace("they have arrived",1).some(e=>e.kind==="couples"&&e.clause?.includes(":aux:")));
+  assert.ok((await trace("there was a hole",0)).some(e=>e.kind==="opens.frame"&&e.clause?.includes(":FRAME:")));
+  assert.ok((await trace("in there",1)).some(e=>e.kind==="references"&&e.clause?.includes(":POINT:")));
+  assert.ok((await trace("she has a plan",1)).some(e=>e.kind==="couples"&&e.clause?.includes(":assign:")));
+  assert.ok((await trace("they have arrived",1)).some(e=>e.kind==="couples"&&e.clause?.includes(":aux:")));
   const to=directional.profiles.get(directional.aliases.get("to")!)!;
   const deferred=choose(to,{left:{unit:"x",alias:"walked",roles:[],boundary:false},right:{unit:"y",alias:"unknown",roles:[],boundary:false},scopes:[]});
   assert.equal(deferred.deferred,true);
@@ -67,7 +88,7 @@ test("tricky closed-class forms retain guarded alternatives and context selects 
 test("packed sentence defers had, resolves the infinitive frame, closes the referent span, and unwinds scopes",async()=>{
   const input=await readFile(new URL("../../fixtures/candidates/sample.tsv",import.meta.url),"utf8");
   const {seed}=build(input,"tsv","sample"); const engine=new Engine(seed);
-  const events=engine.ingest("There had to be a key that opened it.","trace","packed-sentence");
+  const events=await engine.ingest("There had to be a key that opened it.","trace","packed-sentence");
   assert.ok(events.some(e=>e.index===0&&e.kind==="opens.frame"&&e.scopes?.includes("existential.clause")));
   assert.ok(events.some(e=>e.index===1&&e.kind==="ambiguous.defer"));
   assert.ok(events.some(e=>e.index===1&&e.kind==="deferred.resolved"&&e.clause?.includes(":aux:")));
@@ -82,21 +103,20 @@ test("packed sentence defers had, resolves the infinitive frame, closes the refe
 });
 
 test("punctuated pointers reuse the base profile and possessive had survives an open infinitive scope",async()=>{
-  const bundle=JSON.parse(await readFile(new URL("../../fixtures/data.json",import.meta.url),"utf8"));
+  const bundle=shape(JSON.parse(await readFile(new URL("../../fixtures/data.json",import.meta.url),"utf8")));
   const seed=bundle.base.full;
-  const pointerEngine=new Engine(seed);
-  const pointerEvents=pointerEngine.ingest("She saw it.”","punct","quoted-period");
-  const itId=pointerEngine.aliases.get("it");
-  assert.ok(pointerEngine.profiles.get(itId!)?.aliases.includes("it.”"));
-  assert.ok(pointerEvents.some(e=>e.index===2&&e.kind==="references"&&e.unit===itId));
-  assert.ok(pointerEngine.last[2].candidates.some(c=>c.id.includes(":it:POINT:")));
+  const pointer=new Engine(seed);
+  const trace=await pointer.ingest("She saw it.”","punct","quoted-period");
+  const it=pointer.aliases.get("it");
+  assert.ok(pointer.profiles.get(it!)?.aliases.includes("it.”"));
+  assert.ok(trace.some(e=>e.index===2&&e.kind==="references"&&e.unit===it));
+  assert.ok(pointer.last[2].candidates.some(c=>c.id.includes(":it:POINT:")));
 
-  const hadEngine=new Engine(seed);
-  const possessive=hadEngine.ingest("They wanted to say she had a key.","had-scope","possessive-in-scope");
-  const hadId=hadEngine.aliases.get("had");
-  const hadEvent=possessive.find(e=>e.index===5&&e.kind==="couples");
-  assert.ok(hadEvent?.clause?.includes(":assign:"));
-  assert.ok(hadEngine.last[5].candidates.some(c=>c.id.includes(":assign:")&&!c.veto));
-  const aspect=hadEngine.ingest("They had to run.","had-scope","aspect-in-scope");
+  const engine=new Engine(seed);
+  const possessive=await engine.ingest("They wanted to say she had a key.","had-scope","possessive-in-scope");
+  const event=possessive.find(e=>e.index===5&&e.kind==="couples");
+  assert.ok(event?.clause?.includes(":assign:"));
+  assert.ok(engine.last[5].candidates.some(c=>c.id.includes(":assign:")&&!c.veto));
+  const aspect=await engine.ingest("They had to run.","had-scope","aspect-in-scope");
   assert.ok(aspect.some(e=>e.index===1&&e.kind==="deferred.resolved"&&e.clause?.includes(":aux:")));
 });

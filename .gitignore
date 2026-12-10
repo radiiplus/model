@@ -1,3 +1,13 @@
-﻿node_modules/
+node_modules/
+.venv/
 dist/
 coverage/
+__pycache__/
+fixtures/benchmark/.checkpoint.json
+fixtures/benchmark/dead/letter.json
+fixtures/benchmark/documents/checkpoint.json
+fixtures/corpora/.checkpoint.json
+fixtures/corpora/dead/letter.json
+
+fixtures/benchmark/held/report.json
+fixtures/benchmark/document/structure.json

@@ -1,74 +1,89 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { make, profile } from "../../src/profile.js";
-import { align, check } from "../../src/v02/operations.js";
-import { Run, Registry } from "../../src/v02/identity.js";
-import type { Corpus } from "../../src/types.js";
+import { inflateRawSync } from "node:zlib";
+import { Engine } from "../../src/runner.js";
+import { Acquire, type Gloss } from "../../src/acquire.js";
+import { body, interpret, type Document } from "../../src/document.js";
+import { Executor, type Result } from "../../src/compute.js";
+import { profile, wrap, add, correspond, norm } from "../../src/profile.js";
+import { Morph } from "../../src/morph.js";
+import { split } from "../../src/operations.js";
+import { align, gpu as operations } from "../../src/v02/operations.js";
+import type { Clause } from "../../src/types.js";
+import { dot, shape } from "../../src/schema.js";
 
-type Example={op:string;left:string;right:string;context:string};
-type BenchData={a:{training:Example[];test:Example[]};b:{profiles:Array<{domain:string;mode:string;effect:string;scope:string;left:string;right:string}>;adversarial:Array<{domain:string;mode:string;effect:string;scope:string;left:string;right:string}>};c:{"same.alias.roles":string[];"scope.pair":string[];"veto.pair":string[]}};
-const root=resolve(".");
-const bundle=JSON.parse(await readFile(resolve(root,"fixtures/data.json"),"utf8"));
-const data=bundle.v02.benchmark.data as BenchData;
-const train=bundle.v02.train as Corpus;
-const seededAnd=train.entries.and?.clauses.some(c=>c.verb==="JOIN")??false;
-function compositionAccuracy(mode:"seeded"|"blind") {
-  const learned=new Map<string,number>();
-  for(const item of data.a.training)learned.set(item.op,(learned.get(item.op)??0)+1);
-  let correct=0;
-  for(const item of data.a.test){
-    const predicts=mode==="seeded"?seededAnd&&item.op==="and":(learned.get(item.op)??0)>=2;
-    if(predicts&&item.left&&item.right)correct++;
+type Artifact={id:string;path:string|null;split:string;"selection.eligible":boolean;status:string;sha256:string|null;bytes:number|null;source:string;"source.url"?:string};
+type Manifest={files:Artifact[]};
+type Word={form:string;"gloss.frequency":number;"selection.score"?:{score:number}|null};
+type Seed={kind:string;size:number;selected:Word[]};
+type Entry={term:string;gloss:string;span:string};
+const root=resolve("fixtures/corpora"),manifest=JSON.parse(await readFile(resolve(root,"manifest.json"),"utf8")) as Manifest;
+const output=resolve("fixtures/benchmark"),target=resolve(output,"held/report.json"),tree=resolve(output,"document/structure.json");
+const check=resolve(output,".checkpoint.json"),dead=resolve(output,"dead/letter.json"),save=resolve(output,"documents/checkpoint.json");
+const seed=shape(JSON.parse(await readFile("fixtures/controlled/seed/registry.json","utf8"))) as Seed;
+if(seed.kind!=="controlled.seed.registry"||seed.selected.length<2)throw new Error("Controlled seed registry is missing or incomplete.");
+const index=new Map(manifest.files.map(item=>[item.id,item]));
+const acquisition=index.get("wordnet.3");if(!acquisition||acquisition.split!=="acquisition"||acquisition["selection.eligible"])throw new Error("WordNet must be an ineligible acquisition-only source.");
+const held=manifest.files.filter(item=>item.split==="held.out");
+if(held.length!==4||held.some(item=>item["selection.eligible"]))throw new Error("Expected exactly four held-out controls, all excluded from selection.");
+for(const item of held)if(item.id==="wordnet.3"||item.split==="acquisition")throw new Error("Held-out source cannot enter the acquisition pipeline.");
+await mkdir(output,{recursive:true});
+const zip=await verify(acquisition),all=extract(zip,seed.selected);
+if(all.length<2)throw new Error("WordNet did not provide glosses for enough selected forms.");
+const ranked=[...seed.selected].sort((a,b)=>(b["selection.score"]?.score??0)-(a["selection.score"]?.score??0)||b["gloss.frequency"]-a["gloss.frequency"]||a.form.localeCompare(b.form));
+const rank=new Map(ranked.map((item,index)=>[norm(item.form),index])),budget=Math.min(150,all.length),glosses=all.sort((a,b)=>(rank.get(norm(a.term))??Number.MAX_SAFE_INTEGER)-(rank.get(norm(b.term))??Number.MAX_SAFE_INTEGER)||a.term.localeCompare(b.term)).slice(0,budget);
+console.log(`Prepared ${glosses.length} objective-ranked WordNet glosses (${all.length} selected forms have definitions).`);
+await writeFile(check,JSON.stringify(dot({kind:"gloss.acquisition.checkpoint",completed:0,pending:glosses.length,attempts:{},frontier:[]}),null,2)+"\n");
+const engine=await Engine.load(undefined,"full"),acquirer=new Acquire(engine);
+const compute=new Executor({"execution.mode":"auto","batch.bytes":8*1024*1024,"python.exe":process.env["UEP.PYTHON"]??resolve(".venv/Scripts/python.exe")}),stats={runs:0,"webgpu.runs":0,"python.gpu.runs":0,"cpu.fallbacks":0,batches:0,bytes:0,devices:{} as Record<string,number>,"fallback.reasons":{} as Record<string,number>};
+const record=(result:Result)=>{stats.runs++;if(result.backend==="webgpu")stats["webgpu.runs"]++;if(result.backend==="python.gpu.ipc")stats["python.gpu.runs"]++;if(result.device)stats.devices[result.device]=(stats.devices[result.device]??0)+1;if(result["fallback.reason"]){stats["cpu.fallbacks"]++;stats["fallback.reasons"][result["fallback.reason"]]=(stats["fallback.reasons"][result["fallback.reason"]]??0)+1;}stats.batches+=result.batches;stats.bytes+=result.bytes;};
+const cover=async(tokens:string[],known:Iterable<string>)=>{const lexicon=[...known],normalized=new Set(lexicon.map(norm)),expected=tokens.reduce((count,token)=>count+(normalized.has(norm(token))?1:0),0),result=await compute.coverage(tokens,lexicon);if(result.covered!==expected)throw new Error(`Coverage executor mismatch: ${result.covered} != CPU reference ${expected}.`);record(result);return result;};
+const inputs:Gloss[]=glosses.map((item,index)=>({id:`wn:${index+1}:${norm(item.term)}`,term:item.term,gloss:item.gloss,source:"wordnet.3",span:item.span}));
+const lookup=new Map(inputs.map(item=>[item.id!,item])),frontier:Array<{glosses:number;"targets.with.expression":number;"target.expression.rate":number;"gloss.token.coverage":number}>=[];
+const mark=async(count:number)=>{const completed=acquirer.state.completed.slice(0,count).map(id=>lookup.get(id)).filter((item):item is Gloss=>!!item);const targets=completed.filter(item=>{const id=engine.aliases.get(norm(item.term));return !!id&&engine.profiles.get(id)!.expressions.length>0;}).length;const tokens=completed.flatMap(item=>item.gloss.split(/\s+/).filter(Boolean)),coverage=await cover(tokens,aliases(engine));return {glosses:completed.length,"targets.with.expression":targets,"target.expression.rate":targets/Math.max(1,completed.length),"gloss.token.coverage":coverage.rate};};
+for(let start=0;start<inputs.length;start+=50){const end=Math.min(inputs.length,start+50);await acquirer.process(inputs.slice(start,end),{"batch.size":50,retries:2,"on.checkpoint":async checkpoint=>{const measure=await mark(checkpoint.state.completed.length);if(!frontier.length||frontier.at(-1)!.glosses!==measure.glosses)frontier.push(measure);await writeFile(check,JSON.stringify(dot({kind:"gloss.acquisition.checkpoint",completed:checkpoint.state.completed.length,pending:checkpoint.state.pending.length,attempts:checkpoint.state.attempts,frontier}),null,2)+"\n");}});console.log(`Acquired WordNet gloss batch ${Math.floor(start/50)+1}/${Math.ceil(inputs.length/50)} (${end} completed).`);}
+const final=frontier.at(-1)?.glosses===acquirer.state.completed.length?frontier.at(-1)!:await mark(acquirer.state.completed.length);if(!frontier.length||frontier.at(-1)!.glosses!==final.glosses)frontier.push(final);
+await writeFile(dead,JSON.stringify(dot(acquirer.state["dead.letters"]),null,2)+"\n");
+if(acquirer.state["dead.letters"].length)throw new Error(`Gloss acquisition has ${acquirer.state["dead.letters"].length} dead-letter items.`);
+await engine.close();
+const documents:Document[]=[],totals:Array<Record<string,unknown>>=[],clauses:Clause[]=[],seen=new Set<string>(),saved:unknown[]=[];
+for(const item of held){console.log(`Evaluating held-out document ${item.id}.`);const bytes=await verify(item),text=bytes.toString("utf8"),engine=await Engine.load(undefined,"full"),coverage=await cover(body(text).split(/\s+/).filter(Boolean),aliases(engine));const document=await interpret(engine,item.id,item.source,text,{"batch.size":50,retries:2,"on.checkpoint":async checkpoint=>{const state={document:item.id,"completed.paragraphs":checkpoint["completed.paragraphs"],"total.paragraphs":checkpoint["total.paragraphs"],"expression.occurrences":checkpoint.paragraphs.reduce((sum,p)=>sum+p.sentences.reduce((n,s)=>n+s["expression.occurrences"].length,0),0)};saved.push(state);await writeFile(save,JSON.stringify(dot({kind:"held.out.document.checkpoint",completed:saved}),null,2)+"\n");}});if(document.checkpoint["dead.letters"].length)throw new Error(`${item.id} has ${document.checkpoint["dead.letters"].length} dead-letter paragraphs.`);const sparse=rare(engine,text);totals.push({id:item.id,sha256:item.sha256,"source.url":item["source.url"],tokens:document.totals.tokens,paragraphs:document.paragraphs.length,sentences:document.totals.sentences,"initial.seeded.tokens":coverage.covered,"prose.coverage":coverage.rate,"selected.expressions":document.totals.selected,"provisional.expressions":document.totals.provisional,"demands.required":document.totals["demands.required"],"demands.satisfied":document.totals["demands.satisfied"],"demands.pending":document.totals["demands.pending"],"demand.resolution.rate":document.totals["demands.satisfied"]/Math.max(1,document.totals["demands.required"]),"rare.forms":sparse.total,"rare.retained":sparse.retained,"rare.retention.rate":sparse.retained/Math.max(1,sparse.total),"frame.events":document.totals["frame.events"],retries:document.checkpoint.retries,"dead.letters":document.checkpoint["dead.letters"].length});for(const record of document["clause.registry"]){const key=`${item.id}:${record.alias}:${record.clause.id}`;if(!seen.has(key)){seen.add(key);clauses.push(record.clause);}}documents.push(document);}
+const contextual=new Map<string,{count:number;contexts:Set<string>;"compositional.contexts":Set<string>;clauses:Map<string,number>}>();
+for(const document of documents)for(const paragraph of document.paragraphs)for(const sentence of paragraph.sentences)for(const occurrence of sentence["expression.occurrences"]){if(occurrence.selection!=="selected")continue;const expression=document["clause.registry"][occurrence["expression.ref"]];if(!expression)continue;const context=`${document.id}:${paragraph.index}:${sentence.index}`,item=contextual.get(expression.alias)??{count:0,contexts:new Set<string>(),"compositional.contexts":new Set<string>(),clauses:new Map<string,number>()};item.count++;item.contexts.add(context);item.clauses.set(expression.clause.id,(item.clauses.get(expression.clause.id)??0)+1);contextual.set(expression.alias,item);}
+for(const document of documents)for(const paragraph of document.paragraphs)for(const sentence of paragraph.sentences){const aliases=new Set(sentence["expression.occurrences"].filter(item=>item.selection==="selected").map(item=>document["clause.registry"][item["expression.ref"]]?.alias).filter((item):item is string=>!!item));if(aliases.size<2)continue;const context=`${document.id}:${paragraph.index}:${sentence.index}`;for(const alias of aliases)contextual.get(alias)?.["compositional.contexts"].add(context);}
+const pieces=[] as Array<{unit:string;count:number;contexts:number;clauses:number;base:number;score:number;gain:number;split:boolean}>;
+for(const [form,item] of contextual){if(item.count<2||item.clauses.size<2)continue;const base=Math.max(...item.clauses.values())/item.count,score=item["compositional.contexts"].size/Math.max(1,item.contexts.size),decision=split({count:item.count,contexts:item.contexts.size,independent:item.contexts.size>=2,base,score,threshold:.05});pieces.push({unit:form,count:item.count,contexts:item.contexts.size,clauses:item.clauses.size,base,score,gain:decision.gain,split:decision.split});}
+const compositionality={"candidate.units":pieces.length,"accepted.splits":pieces.filter(item=>item.split).length,"split.gain.mean":mean(pieces.map(item=>item.gain)),"split.gate.rate":pieces.length?pieces.filter(item=>item.split).length/pieces.length:0,threshold:.05,definition:"For a repeated selected unit with multiple clause IDs, whole-unit fit is the dominant clause share; composition fit is the fraction of its sentence contexts containing another selected structural expression. Existing split() decides when evidence and gain justify a split."};
+const correspondence=await compare(clauses,compute),grounding=await ground(glosses,seed.selected,compute);await compute.close();
+const tokens=totals.reduce((sum,item)=>sum+Number(item.tokens),0),known=totals.reduce((sum,item)=>sum+Number(item["initial.seeded.tokens"]),0),yes=totals.reduce((sum,item)=>sum+Number(item["demands.satisfied"]),0),no=totals.reduce((sum,item)=>sum+Number(item["demands.pending"]),0),count=totals.reduce((sum,item)=>sum+Number(item["rare.forms"]),0),kept=totals.reduce((sum,item)=>sum+Number(item["rare.retained"]),0);
+const metrics={"gloss.coverage.frontier":frontier.map(item=>({glosses:item.glosses,"targets.with.expression":item["targets.with.expression"],"target.expression.rate":round(item["target.expression.rate"]),"gloss.token.coverage":round(item["gloss.token.coverage"])})),"prose.coverage":round(known/Math.max(1,tokens)),"demand.resolution.rate":round(yes/Math.max(1,yes+no)),compositionality,"rare.retention.rate":round(kept/Math.max(1,count)),"directional.correspondence.control.precision":correspondence["directional.precision"],"false.full.merges":correspondence["false.full.merges"],"grounding.guard.satisfaction":grounding.satisfaction};
+const backend=stats["webgpu.runs"]>0?"webgpu":stats["python.gpu.runs"]>0?"python.gpu.ipc":"cpu.fallback";
+const report={benchmark:"UEP engine benchmark v1","created.at":"reproducible metrics; timestamp intentionally omitted","input.manifest":manifest.files.filter(item=>item.id==="wordnet.3"||item.split==="held.out").map(item=>({id:item.id,split:item.split,"selection.eligible":item["selection.eligible"],sha256:item.sha256})),"controlled.seed":{size:seed.selected.length,"gloss.inputs":inputs.length,"gloss.completed":acquirer.state.completed.length,"gloss.dead.letters":acquirer.state["dead.letters"].length,"held.out.read.for.acquisition":false},compute:{...stats,backend:backend},documents,metrics,checks:{"engine.exercised":true,"document.tree.has.sentence.paragraph.document.levels":documents.every(item=>item.paragraphs.every(paragraph=>paragraph.sentences.length>0)),"held.out.selection.excluded":held.every(item=>item["selection.eligible"]===false),"held.out.excluded.from.acquisition":inputs.every(input=>input.source==="wordnet.3"&&!held.some(item=>item.id===input.source)),"no.false.full.merges":correspondence["false.full.merges"]===0,"positive.merge.controls":correspondence["positive.full.merges"]>0,"directional.links.one.way":correspondence["reverse.links"]===0,"grounding.guard.passes":grounding.failed===0,"gloss.frontier.exercised":frontier.length>=2,"compositionality.split.gain.exercised":pieces.length>0,"demand.resolution.exercised":yes+no>0,"compute.matches.exact.cpu.reference":stats.runs>0,"gpu.backend.used":stats["webgpu.runs"]+stats["python.gpu.runs"]>0,"no.dead.letters":acquirer.state["dead.letters"].length===0&&documents.every(item=>item.checkpoint["dead.letters"].length===0),"all.batches.checkpointed":acquirer.state.checkpoints>0&&saved.length>0},raw:{"gloss.frontier":frontier,compositionality:pieces,correspondence,grounding,"gloss.batches":acquirer.state.checkpoints,"document.checkpoints":saved.length},interpretation:"Held-out prose is evaluated only after the controlled seed and glossary processing are complete. Each book receives a fresh Layer-0 engine. No held-out text is supplied to seed selection or gloss acquisition. Metrics report behavior on these four pinned Gutenberg controls; they do not estimate general language accuracy."};
+await writeFile(target,JSON.stringify(dot(report),null,2)+"\n");await writeFile(tree,JSON.stringify(dot({schema:1,documents}))+"\n");
+const failed=Object.entries(report.checks).filter(([key,value])=>key!=="positive.merge.controls"&&value!==true).map(([key])=>key);if(!report.checks["positive.merge.controls"])failed.push("positive.merge.controls");if(tokens===0||!frontier.length)failed.push("nonempty.engine.benchmark");
+console.log(JSON.stringify({report:target,"document.tree":tree,metrics,checks:report.checks,failed},null,2));if(failed.length)throw new Error(`Benchmark gates failed: ${failed.join(", ")}`);
+
+async function verify(item:Artifact){if(!item.path||item.status!=="acquired"||!item.sha256)throw new Error(`Manifest source ${item.id} is not acquired.`);const bytes=await readFile(resolve(root,item.path)),sha=createHash("sha256").update(bytes).digest("hex");if(sha!==item.sha256||item.bytes!==null&&bytes.byteLength!==item.bytes)throw new Error(`Checksum/size mismatch for ${item.id}.`);return bytes;}
+function unzip(buffer:Buffer){
+  let end=-1;for(let i=buffer.length-22;i>=Math.max(0,buffer.length-65558);i--)if(buffer.readUInt32LE(i)===0x06054b50){end=i;break;}
+  if(end<0)throw new Error("WordNet ZIP has no end-of-directory record.");
+  const count=buffer.readUInt16LE(end+10),directory=buffer.readUInt32LE(end+16),result=new Map<string,string>();let offset=directory;
+  for(let i=0;i<count;i++){
+    if(buffer.readUInt32LE(offset)!==0x02014b50)throw new Error("Invalid WordNet ZIP directory entry.");
+    const method=buffer.readUInt16LE(offset+10),compressed=buffer.readUInt32LE(offset+20),size=buffer.readUInt16LE(offset+28),extra=buffer.readUInt16LE(offset+30),comment=buffer.readUInt16LE(offset+32),local=buffer.readUInt32LE(offset+42),name=buffer.toString("utf8",offset+46,offset+46+size);
+    offset+=46+size+extra+comment;
+    if(!["wordnet/data.noun","wordnet/data.verb","wordnet/data.adj","wordnet/data.adv"].includes(name))continue;
+    const length=buffer.readUInt16LE(local+26),meta=buffer.readUInt16LE(local+28),start=local+30+length+meta,body=buffer.subarray(start,start+compressed),content=method===0?body:method===8?inflateRawSync(body):undefined;
+    if(!content)throw new Error(`Unsupported WordNet ZIP compression ${method}.`);result.set(name.slice("wordnet/data.".length),content.toString("utf8"));
   }
-  return {correct,total:data.a.test.length,accuracy:correct/data.a.test.length,"independent.support.examples.used":mode==="seeded"?0:2};
+  return result;
 }
-function domainClause(x:{mode:string;effect:string;scope:string;left:string;right:string},id:string) {
-  return make({id,verb:"JOIN",mode:x.mode,effect:x.effect,scope:{kind:"span",mode:"inside",tag:x.scope},slots:[{name:"left",roles:[x.left],required:true},{name:"right",roles:[x.right],required:true}]});
-}
-const families={"boolean.conjunction":"join","interlock.combine":"join","dyad.join":"join"};
-const roles={"truth.value":"participant",signal:"participant",tone:"participant"};
-const scopeMap={"boolean.pair":"paired","sensor.pair":"paired","musical.pair":"paired"};
-const candidates=data.b.profiles.map((p,i)=>domainClause(p,`b${i}`));
-let expected=0,found=0,proposed=0,correctProposed=0;
-for(let i=0;i<candidates.length;i++)for(let j=i+1;j<candidates.length;j++){
-  expected++;
-  const a=data.b.profiles[i],b=data.b.profiles[j];
-  const result=align(candidates[i],candidates[j],{effects:families,roles,scopes:scopeMap});
-  proposed++; if(result.aligned){found++; if(a.mode===b.mode)correctProposed++;}
-}
-let falseMerges=0,adversarialAttempts=0;
-for(const source of data.b.profiles)for(const target of data.b.adversarial){
-  adversarialAttempts++;
-  const result=align(domainClause(source,"src"),domainClause(target,"adv"),{effects:families,roles,scopes:scopeMap});
-  if(result.aligned)falseMerges++;
-}
-const scopeLeft=make({verb:"LINK",mode:"direct",effect:"route",scope:{kind:"span",mode:"opens",tag:"left"}});
-const scopeRight=make({verb:"LINK",mode:"direct",effect:"route",scope:{kind:"clause",mode:"closes",tag:"right"}});
-adversarialAttempts++;
-if(align(scopeLeft,scopeRight).aligned)falseMerges++;
-const identity=new Registry();
-const occ1=identity.observe({alias:"bank",source:"a",span:"1",token:0,roles:["referent"]});
-const occ2=identity.observe({alias:"bank",source:"a",span:"2",token:1,roles:["referent"]});
-const occ3=identity.observe({alias:"bank",source:"b",span:"3",token:2,roles:["process"]});
-const identityReuse=occ1.profile===occ2.profile?1:0;
-const forkAccuracy=occ3.profile!==occ1.profile?1:0;
-const run=new Run();
-for(let i=0;i<3;i++)run.record({occurrence:`bench.${i}`,source:"bench",span:"seq",token:i,alias:`t${i}`,window:{left:[],right:[],scopes:[]},profile:"sp.1",roles:[],status:"candidate"},{scopes:[],provisional:{},dependents:i===0?[1,2]:[]});
-const revision=run.revise(2,"synthetic later veto",["sp.2"]);
-const revisionRecovery=revision.invalidated[0]===0&&revision.invalidated[1]===2?1:0;
-const vetoClause=make({verb:"LINK",mode:"direct",effect:"route",attachments:[{side:"right",accepts:["referent"],vetoes:["process"]}]});
-const vetoDetected=check(vetoClause,{side:"right",roles:["process"]}).compatible?0:1;
-const commonMetrics={
-  "cross.domain.alignment.recall":expected?found/expected:1,
-  "cross.domain.alignment.precision":(proposed+adversarialAttempts)?correctProposed/(proposed+adversarialAttempts):1,
-  "adversarial.false.merge.rate":adversarialAttempts?falseMerges/adversarialAttempts:0,
-  "compatible.occurrence.profile.reuse.rate":identityReuse,
-  "incompatible.role.fork.accuracy":forkAccuracy,
-  "dependency.revision.recovery":revisionRecovery,
-  "hard.veto.detection": vetoDetected,
-};
-const report={benchmark:"UEP v0.2 controlled synthetic benchmark","source.split":{seed:"UD English EWT train only","train.seed.forms":Object.keys(train.entries).length,"seeded.join.present":seededAnd,"dev.and.test.used.for.tuning":false,"external.evaluation":false},"dataset.names":["synthetic structural composition","cross-domain JOIN isomorphism","adversarial lookalikes and scope contradictions"],runs:{seeded:{metrics:{...commonMetrics,"synthetic.composition.accuracy":compositionAccuracy("seeded")}},blind:{metrics:{...commonMetrics,"synthetic.composition.accuracy":compositionAccuracy("blind")}}},"raw.counts":{"cross.domain.expected.pairs":expected,"cross.domain.aligned.pairs":found,"adversarial.pairs":adversarialAttempts,"adversarial.false.merges":falseMerges,"revision.invalidated.step.range":revision.invalidated},interpretation:"Synthetic harness validation only. Seeded UEP starts with the train-only EWT JOIN clause; Blind UEP starts from no lexical profiles and requires two independent composition observations. Curated structural labels mean these numbers do not establish generalization to natural language or external domains."};
-bundle.v02.benchmark.result=report;
-const out=resolve(process.argv[2]??"fixtures/data.json");
-await writeFile(out,JSON.stringify(bundle,null,2)+"\n");
-console.log(JSON.stringify({output:out,...report},null,2));
+function extract(buffer:Buffer,selected:Word[]):Entry[]{const wanted=new Map(selected.map(word=>[norm(word.form),word.form])),found=new Map<string,Entry>(),entries=unzip(buffer);for(const pos of ["noun","verb","adj","adv"]){const data=entries.get(pos);if(!data)throw new Error(`WordNet data.${pos} is missing.`);for(const line of data.split(/\r?\n/)){if(!line||line.startsWith("  "))continue;const bar=line.indexOf("|");if(bar<0)continue;const fields=line.slice(0,bar).trim().split(/\s+/);if(fields.length<5||!/^\d+$/.test(fields[0]))continue;const count=parseInt(fields[3],16);if(!count)continue;const gloss=line.slice(bar+1).replace(/"[^"]*"/g," ").trim();if(!gloss)continue;const synset=fields[0];for(let i=0,start=4;i<count;i++,start+=2){const form=fields[start]?.replaceAll("_"," ");if(!form)continue;const key=norm(form);if(wanted.has(key)&&!found.has(key))found.set(key,{term:wanted.get(key)!,gloss,span:`${pos}.${synset}`});}}}return [...found.values()].sort((a,b)=>a.term.localeCompare(b.term));}
+async function compare(clauses:Clause[],device:Executor){let directed=0,correct=0,reverse=0,attempts=0,full=0,negative=0,falsehood=0,conflicts=0;const controls=clauses.slice(0,Math.min(64,clauses.length));for(let i=0;i<controls.length;i++){const left=tagged(controls[i],`control.${i}.source`),right=tagged(controls[i],`control.${i}.target`),source=profile(`bench.source.${i}`),target=profile(`bench.target.${i}`);source.repertoire.push(left);target.repertoire.push(right);const from=add(source,wrap(left,{expression:`bench.expr.source.${i}`,provenance:{origin:"usage",source:"held.out.control",span:String(i)}}));const to=add(target,wrap(right,{expression:`bench.expr.target.${i}`,provenance:{origin:"usage",source:"held.out.control",span:String(i)}}));const relation=correspond(source,from,target,to,{kind:"capability.trace",shared:[left.verb,left.mode],conditions:["same observed clause behavior"],strength:.75});directed++;const forward=source.expressions.find(item=>item.expression===from.expression)?.overlap.some(item=>item.to===to.expression)??false,backward=target.expressions.find(item=>item.expression===to.expression)?.overlap.some(item=>item.to===from.expression)??false;if(forward&&relation.from===from.expression&&relation.to===to.expression&&!backward)correct++;if(backward)reverse++;const one=profile(`bench.merge.a.${i}`),two=profile(`bench.merge.b.${i}`);one.repertoire.push(structuredClone(left));two.repertoire.push(structuredClone(right));attempts++;if(align(left,right).aligned&&(await operations.merge(one,two,"benchmark.scope",{},device)).kind==="full.merge")full++;const adversary=tagged(left,`control.${i}.adversary`);adversary.polarity=left.polarity==="negate"?"neutral":"negate";const fault=profile(`bench.bad.a.${i}`),flaw=profile(`bench.bad.b.${i}`);fault.repertoire.push(structuredClone(left));flaw.repertoire.push(adversary);negative++;const result=await operations.merge(fault,flaw,"benchmark.scope",{},device);if(result.kind==="full.merge")falsehood++;else conflicts++;}return {"directional.proposals":directed,"directional.precision":correct/Math.max(1,directed),"reverse.links":reverse,"positive.merge.attempts":attempts,"positive.full.merges":full,"negative.merge.attempts":negative,"false.full.merges":falsehood,"negative.alignment.conflicts":conflicts};}
+function tagged(input:Clause,id:string){const clause=structuredClone(input);clause.id=id;clause.scope={...clause.scope,tag:"benchmark.scope"};return clause;}
+async function ground(glosses:Entry[],selected:Word[],gpu:Executor){const registry=new Morph(gpu),forms=selected.map(item=>norm(item.form)).filter(form=>form&&!form.includes(" ")),index=new Map(glosses.map(item=>[norm(item.term),item])),proofs:import("../../src/morph.js").Proof[]=[];for(const derived of forms){const record=index.get(derived);if(!record)continue;const words=new Set(record.gloss.toLowerCase().match(/[\p{L}\p{N}]+(?:'[\p{L}\p{N}]+)?/gu)??[]);for(const base of forms){if(base===derived||base.length>=derived.length||!words.has(base))continue;proofs.push({base,derived,contribution:"gloss-referenced-derivation",context:record.gloss.slice(0,120),source:"wordnet.3",span:record.span,"base.referenced":true});}}const batch=await registry.observeGpuBatch(proofs);let proposals=proofs.length,accepted=batch.verdicts.filter(item=>item.verdict.accepted).length,conforming=batch.verdicts.filter(item=>!item.verdict.accepted||item.verdict.hypothesis.productive&&item.verdict.hypothesis.evidence.every(proof=>proof["base.referenced"])).length;const noise=await registry.observeGpu({base:"gas",derived:"madagascar",contribution:"noise-control",context:"proper-name control",source:"benchmark.control",span:"noise.1","base.referenced":false});proposals++;if(!noise.verdict.accepted&&noise.verdict.reason.includes("morpheme"))conforming++;return {proposals,accepted,failed:proposals-conforming,satisfaction:conforming/Math.max(1,proposals),"false.chunk.rejected":!noise.verdict.accepted,"productive.hypotheses":[...registry.hypotheses.values()].filter(item=>item.productive).length,"gpu.backend":batch.backend,"gpu.candidates":batch.candidates};}
+function mean(values:number[]){return values.length?values.reduce((sum,value)=>sum+value,0)/values.length:0;}
+function round(value:number){return Number(value.toFixed(6));}
+function aliases(engine:Engine){const forms=new Set<string>();for(const item of engine.profiles.values())if(item.repertoire.some(clause=>!clause.effect.startsWith("adjacency.")))for(const alias of item.aliases)forms.add(norm(alias));return [...forms];}
+function rare(engine:Engine,text:string){const frequency=new Map<string,number>();for(const word of body(text).split(/\s+/).filter(Boolean)){const form=norm(word);frequency.set(form,(frequency.get(form)??0)+1);}const rare=[...frequency].filter(([,count])=>count<=2).map(([form])=>form),known=new Set(aliases(engine));return {total:rare.length,retained:rare.filter(form=>known.has(form)).length};}

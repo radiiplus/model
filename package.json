@@ -3,12 +3,18 @@
     "version":  "0.1.0",
     "private":  true,
     "type":  "module",
+    "engines":  {
+                    "node": ">=24"
+                },
     "scripts":  {
                     "benchmark":  "node --import tsx scripts/benchmark/run.ts",
                     "corpus":  "node --import tsx scripts/corpus/run.ts",
+                    "corpora.acquire":  "node --import tsx scripts/acquire/corpora.ts",
+                    "corpora.verify":  "node --import tsx scripts/acquire/verify.ts",
                     "seed":  "node --import tsx scripts/seed/build.ts",
+                    "seed.select":  "node --import tsx scripts/seed/select.ts",
                     "typecheck":  "tsc --noEmit",
-                    "test":  "node --import tsx --test"
+                    "test":  "node --import tsx --test \"test/**/*.ts\""
                 },
     "devDependencies":  {
                             "typescript":  "^5.8.3",

@@ -1,6 +1,13 @@
 export * from "./types.js";
 export * from "./profile.js";
 export * from "./runner.js";
+export * from "./acquire.js";
+export * from "./resolve.js";
+export * from "./usage.js";
+export * from "./schema.js";
 export * from "./operations.js";
+export * from "./morph.js";
+export * as document from "./document.js";
+export * from "./compute.js";
 export * as identity from "./v02/identity.js";
 export * as v02 from "./v02/operations.js";
